@@ -2,7 +2,7 @@
   "_comment": "Moku-side org policy for 'acme' (illustrative shape; authored via the /api/v1/policy/org/* endpoints). predicateKind: 'true'=allow, 'false'=block (reason required), 'formula'=allow iff the CNF over acknowledgements holds.",
   "org": "acme",
   "enrollments": [
-    { "regulation": "hipaa", "versionPin": null }
+    { "regulation": "hipaa" }
   ],
   "classifications": [
     { "slug": "public",       "displayName": "Public",       "rank": 0,  "isDefault": true },
