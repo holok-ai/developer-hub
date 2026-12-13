@@ -137,18 +137,57 @@ async function main(): Promise<void> {
 // header note about swapping in a real provider.
 // ---------------------------------------------------------------------------
 
-const TITLE_RE = /<a\b[^>]*\bclass="[^"]*\bresult__a\b[^"]*"[^>]*\bhref="([^"]*)"[^>]*>([\s\S]*?)<\/a>/gi;
-const SNIPPET_RE = /<a\b[^>]*\bclass="[^"]*\bresult__snippet\b[^"]*"[^>]*>([\s\S]*?)<\/a>/gi;
+// The page comes from the network, so each pattern reads a character only one
+// way: a long or hostile page costs time in line with its length.
+const CLASS_ATTR = /\bclass="([^"]*)"/gi;
+const HREF_ATTR = /\bhref="([^"]*)"/gi;
+
+/**
+ * The `<a>` elements whose class attribute names `className`, in page order:
+ * what `read` takes from each opening tag, and the element's content up to the
+ * first `</a>`. A tag ends at its first `>`. `read` gets the tag and where the
+ * class attribute ends, and an element it gives nothing for is skipped. The
+ * search goes on after each element's `</a>`.
+ */
+function elementsWithClass<T>(
+  html: string,
+  className: string,
+  read: (tag: string, afterClass: number) => T | undefined,
+): { value: T; content: string }[] {
+  const names = new RegExp(`\\b${className}\\b`, 'i');
+  // An opening tag, or a `<a` with no `>` after it, which ends the search.
+  const open = /<a\b[^>]*>?/gi;
+  const close = /<\/a>/gi;
+  const found: { value: T; content: string }[] = [];
+  for (let tag = open.exec(html); tag; tag = open.exec(html)) {
+    if (!tag[0].endsWith('>')) break;
+    const named = [...tag[0].matchAll(CLASS_ATTR)].find((attr) => names.test(attr[1]));
+    if (!named) continue;
+    const value = read(tag[0], named.index! + named[0].length);
+    if (value === undefined) continue;
+    close.lastIndex = open.lastIndex;
+    const end = close.exec(html);
+    if (!end) break;
+    found.push({ value, content: html.slice(open.lastIndex, end.index) });
+    open.lastIndex = close.lastIndex;
+  }
+  return found;
+}
+
+/** The tag's last `href`, when it comes after the class attribute. */
+function hrefAfterClass(tag: string, afterClass: number): string | undefined {
+  const last = [...tag.matchAll(HREF_ATTR)].at(-1);
+  return last && last.index! >= afterClass ? last[1] : undefined;
+}
 
 function parseResults(html: string): SearchResult[] {
-  const titles: { title: string; url: string }[] = [];
-  for (const m of html.matchAll(TITLE_RE)) {
-    titles.push({ url: resolveRedirect(m[1]), title: cleanText(m[2]) });
-  }
-  const snippets: string[] = [];
-  for (const m of html.matchAll(SNIPPET_RE)) {
-    snippets.push(cleanText(m[1]));
-  }
+  const titles = elementsWithClass(html, 'result__a', hrefAfterClass).map(({ value, content }) => ({
+    url: resolveRedirect(value),
+    title: cleanText(content),
+  }));
+  const snippets = elementsWithClass(html, 'result__snippet', () => true).map(({ content }) =>
+    cleanText(content),
+  );
 
   const results: SearchResult[] = [];
   for (let i = 0; i < titles.length; i++) {
@@ -179,9 +218,14 @@ function resolveRedirect(href: string): string {
   return href.startsWith('//') ? `https:${href}` : href;
 }
 
-/** Strip inline tags (DDG bolds matched terms) and decode HTML entities. */
+/**
+ * Strip inline tags (DDG bolds matched terms) and decode HTML entities. A `<`
+ * with no `>` after it is kept with the rest of the text, and the search ends
+ * there instead of starting again at every later `<`.
+ */
 function cleanText(fragment: string): string {
-  return decodeEntities(fragment.replace(/<[^>]*>/g, '')).trim();
+  const withoutTags = fragment.replace(/<[^>]*>?/g, (tag) => (tag.endsWith('>') ? '' : tag));
+  return decodeEntities(withoutTags).trim();
 }
 
 function decodeEntities(text: string): string {
@@ -199,11 +243,11 @@ function decodeEntities(text: string): string {
     const key = entity.toLowerCase();
     if (key in named) return named[key];
     if (key.startsWith('#x')) {
-      const code = parseInt(key.slice(2), 16);
+      const code = Number.parseInt(key.slice(2), 16);
       return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
     }
     if (key.startsWith('#')) {
-      const code = parseInt(key.slice(1), 10);
+      const code = Number.parseInt(key.slice(1), 10);
       return Number.isFinite(code) ? String.fromCodePoint(code) : whole;
     }
     return whole;
